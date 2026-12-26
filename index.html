@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>R4 Ortho Rotation Draft 2570</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <!-- Firebase v10 Compat SDK -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
@@ -13,9 +13,15 @@
     body { font-family: 'Noto Sans Thai', sans-serif; background-color: #f8fafc; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes popIn {
+      0% { transform: scale(0.92); opacity: 0; }
+      70% { transform: scale(1.02); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .animate-pop { animation: popIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
   </style>
 </head>
-<body class="text-slate-800 min-h-screen pb-20">
+<body class="text-slate-800 min-h-screen pb-24">
 
   <!-- Top Bar -->
   <header class="bg-slate-900 text-white sticky top-0 z-30 shadow">
@@ -49,19 +55,24 @@
       <div class="text-center mb-5">
         <div class="text-4xl mb-2">🏥</div>
         <h2 class="text-xl font-bold">เข้าห้องเลือก Rotation R4</h2>
-        <p class="text-sm text-slate-500 mt-1">ใส่ชื่อเล่นของตัวเอง (ไม่ต้องล็อกอิน)</p>
+        <p class="text-sm text-slate-500 mt-1">ใส่ชื่อเล่นของตัวเองเพื่อเรียงอันดับ Track 1–10</p>
       </div>
       <form onsubmit="handleJoin(event)" class="space-y-4">
         <div>
           <label class="block text-sm font-medium text-slate-700 mb-1">ชื่อเล่น</label>
-          <input id="nicknameInput" type="text" required maxlength="20" placeholder="เช่น ติน, บอส, เมย์..."
+          <input id="nicknameInput" type="text" required maxlength="20" placeholder="เช่น ติน, ภีม, บอส..."
             class="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none text-base" />
         </div>
         <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-xl transition">
           เข้าห้องเลย →
         </button>
       </form>
-      <p id="joinCountHint" class="text-xs text-center text-slate-400 mt-4"></p>
+      <div class="mt-4 pt-4 border-t border-slate-100 text-center space-y-2">
+        <p id="joinCountHint" class="text-xs text-slate-400"></p>
+        <p class="text-[11px] text-slate-400">
+          สำหรับประธานรุ่น/จอกลาง (ไม่ได้ลงชื่อเป็นผู้เล่น): กดปุ่ม <b>🔑 Admin</b> มุมขวาบนได้เลย
+        </p>
+      </div>
     </div>
   </main>
 
@@ -124,8 +135,9 @@
       appId: "1:818306144899:web:51a71760f5c99a5ba1d9b6"
     };
 
-    const ROOM_ID = "rama-r4-2570"; // ชื่อห้อง
-    const ADMIN_PIN = "2570";       // รหัส Admin (แก้ได้ตามต้องการ)
+    // ใช้ ROOM_ID ใหม่แยกจากเวอร์ชันก่อนหน้าเพื่อไม่ให้ข้อมูลเก่าปนกัน
+    const ROOM_ID = "rama-r4-2570-rsd";
+    const ADMIN_PIN = "2570";
 
     // =========================================================================
     // 2. OFFICIAL R4 2570 ROTATION SCHEDULE DATA
@@ -144,22 +156,24 @@
       { id: 10, blocks: ["Trauma", "Spine", "Ped", "CNMI4", "SUB1", "Hand", "CNMI3", "SUB2", "H&K", "Sp/Tu/FA"] }
     ];
 
-    const MOVE_EMOJI = { rock: "✊ ค้อน", paper: "✋ กระดาษ", scissors: "✌️ กรรไกร" };
-
     // =========================================================================
     // 3. LOCAL STATE & FIREBASE INIT
     // =========================================================================
     let db = null;
     let roomRef = null;
     let roomState = null;
-    let myId = localStorage.getItem("r4_draft_uid") || null;
-    let isAdmin = sessionStorage.getItem("r4_draft_admin") === "1";
+    let myId = localStorage.getItem("r4_rsd_uid") || null;
+    let isAdmin = sessionStorage.getItem("r4_rsd_admin") === "1";
 
-    // Local UI drafts so live updates don't wipe unsaved selections
-    let draftPoll = [];
-    let draftPollRound = null;
-    let draftCommit = null;
-    let draftCommitRound = null;
+    // Local ranking draft (persists across live updates while user is tapping)
+    let draftRank = [];
+    let draftSynced = false;
+
+    // Slot-machine & Auto-play timers
+    let slotInterval = null;
+    let adminRevealTimer = null;
+    let autoPlayTimer = null;
+    let autoPlayOn = false;
 
     function initApp() {
       renderScheduleModalTable();
@@ -172,14 +186,14 @@
         roomRef.on("value", (snap) => {
           const val = snap.val();
           if (!val) {
-            const initial = { phase: "LOBBY", round: 1, strictTop3: true };
-            roomRef.set(initial);
+            roomRef.set({ phase: "RANKING", rollCount: 0 });
             return;
           }
           roomState = val;
-          syncLocalDrafts();
+          syncLocalDraft();
           render();
-          checkAutoResolveBattles();
+          manageSlotAnimation();
+          manageAutoPlay();
         }, (err) => {
           document.getElementById("configWarning").classList.remove("hidden");
           document.getElementById("configWarningMsg").textContent = "Database error: " + err.message;
@@ -202,33 +216,26 @@
       return roomState?.players || {};
     }
 
-    function getAssigned() {
-      return roomState?.assigned || {}; // keys: "t1".."t10" -> uid
+    function getPlayerList() {
+      return Object.values(getPlayers()).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
     }
 
-    function getPlayerTrack(uid) {
-      const assigned = getAssigned();
-      for (const [tk, owner] of Object.entries(assigned)) {
-        if (owner === uid) return parseInt(tk.slice(1), 10);
-      }
-      return null;
+    function getRankings() {
+      return roomState?.rankings || {};
     }
 
-    function getRemainingTracks() {
-      const assigned = getAssigned();
-      return TRACKS.filter(t => !assigned["t" + t.id]);
+    function getResults() {
+      return Array.isArray(roomState?.results) ? roomState.results : [];
     }
 
-    function getUnassignedPlayers() {
-      const players = getPlayers();
-      return Object.values(players)
-        .filter(p => !getPlayerTrack(p.id))
-        .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+    function getTrackById(id) {
+      return TRACKS.find(t => t.id === id);
     }
 
-    function getCurrentRoundData() {
-      const rKey = "r" + (roomState?.round || 1);
-      return roomState?.rounds?.[rKey] || {};
+    function formatTime(ts) {
+      if (!ts) return "-";
+      const d = new Date(ts);
+      return d.toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
 
     function unitColor(u) {
@@ -241,6 +248,7 @@
     }
 
     function miniTrackStrip(track) {
+      if (!track) return "";
       return `<div class="flex flex-wrap gap-1 mt-1.5">
         ${track.blocks.slice(0, 9).map((u, i) => `
           <span class="text-[10px] px-1.5 py-0.5 rounded border ${unitColor(u)}">
@@ -250,37 +258,30 @@
       </div>`;
     }
 
-    function syncLocalDrafts() {
+    function syncLocalDraft() {
       if (!myId || !roomState) return;
-      if (roomState.phase === "LOBBY") {
-        draftPoll = [];
-        draftPollRound = null;
-        draftCommit = null;
-        draftCommitRound = null;
-        return;
-      }
-      const r = roomState.round || 1;
-      const rData = getCurrentRoundData();
-      if (draftPollRound !== r) {
-        draftPollRound = r;
-        draftPoll = Array.isArray(rData.polls?.[myId]) ? [...rData.polls[myId]] : [];
-      }
-      if (draftCommitRound !== r) {
-        draftCommitRound = r;
-        draftCommit = rData.commits?.[myId] || null;
+      const saved = getRankings()[myId];
+      if (!draftSynced) {
+        draftRank = Array.isArray(saved) ? [...saved] : [];
+        draftSynced = true;
+      } else if (roomState.phase === "RANKING" && !saved && draftRank.length === 10) {
+        // Admin reset rankings
+        draftRank = [];
       }
     }
 
     // =========================================================================
-    // 5. PLAYER ACTIONS
+    // 5. PLAYER ACTIONS (PHASE 1 & PHASE 3)
     // =========================================================================
     function handleJoin(e) {
       e.preventDefault();
       const name = document.getElementById("nicknameInput").value.trim();
       if (!name) return;
       const uid = "p_" + Math.random().toString(36).slice(2, 10);
-      localStorage.setItem("r4_draft_uid", uid);
+      localStorage.setItem("r4_rsd_uid", uid);
       myId = uid;
+      draftRank = [];
+      draftSynced = true;
       roomRef.child("players/" + uid).set({
         id: uid,
         name: name,
@@ -289,152 +290,77 @@
     }
 
     function leaveRoom() {
-      if (!confirm("ออกจากชื่อผู้เล่นนี้เพื่อเข้าใหม่?")) return;
-      localStorage.removeItem("r4_draft_uid");
+      if (!confirm("ออกจากชื่อผู้เล่นนี้เพื่อเปลี่ยนชื่อ?")) return;
+      localStorage.removeItem("r4_rsd_uid");
       myId = null;
+      draftRank = [];
+      draftSynced = false;
       render();
     }
 
-    function togglePollTrack(trackId) {
-      const maxPicks = Math.min(3, getRemainingTracks().length);
-      const idx = draftPoll.indexOf(trackId);
+    function toggleRankTrack(trackId) {
+      const idx = draftRank.indexOf(trackId);
       if (idx >= 0) {
-        draftPoll.splice(idx, 1);
+        draftRank.splice(idx, 1);
       } else {
-        if (draftPoll.length >= maxPicks) {
-          alert(`เลือกได้สูงสุด ${maxPicks} อันดับครับ (กดซ้ำที่อันเดิมเพื่อเอาออก)`);
-          return;
-        }
-        draftPoll.push(trackId);
+        draftRank.push(trackId);
       }
       render();
     }
 
-    function submitPoll() {
-      const maxPicks = Math.min(3, getRemainingTracks().length);
-      if (draftPoll.length < maxPicks) {
-        alert(`กรุณาเลือกให้ครบ ${maxPicks} อันดับก่อนส่งครับ`);
-        return;
-      }
-      const rKey = "r" + roomState.round;
-      roomRef.child(`rounds/${rKey}/polls/${myId}`).set(draftPoll);
-    }
-
-    function selectCommitTrack(trackId) {
-      draftCommit = trackId;
+    function moveRank(idx, delta) {
+      const target = idx + delta;
+      if (target < 0 || target >= draftRank.length) return;
+      const tmp = draftRank[idx];
+      draftRank[idx] = draftRank[target];
+      draftRank[target] = tmp;
       render();
     }
 
-    function submitCommit() {
-      if (!draftCommit) {
-        alert("กรุณาเลือก 1 Track ที่จะล็อกสู้จริงครับ");
+    function autoFillRemaining() {
+      const remaining = TRACKS.map(t => t.id).filter(id => !draftRank.includes(id));
+      draftRank = [...draftRank, ...remaining];
+      render();
+    }
+
+    function clearDraftRank() {
+      if (draftRank.length === 0) return;
+      if (!confirm("ล้างลำดับที่เลือกไว้ทั้งหมดเพื่อเรียงใหม่?")) return;
+      draftRank = [];
+      render();
+    }
+
+    function submitRanking() {
+      if (draftRank.length < 10) {
+        alert(`กรุณาเรียงให้ครบทั้ง 10 อันดับก่อนส่งครับ (ตอนนี้ ${draftRank.length}/10 — กดปุ่ม "เติมที่เหลืออัตโนมัติ" ได้)`);
         return;
       }
-      const rKey = "r" + roomState.round;
-      roomRef.child(`rounds/${rKey}/commits/${myId}`).set(draftCommit);
-    }
-
-    function submitRPS(trackId, move) {
-      const rKey = "r" + roomState.round;
-      roomRef.child(`rounds/${rKey}/battles/t${trackId}/moves/${myId}`).set(move);
-    }
-
-    function pickQueueTrack(trackId) {
-      if (!confirm(`ยืนยันเลือก Track ${trackId} แน่นอนนะครับ?`)) return;
-      const updates = {};
-      updates[`assigned/t${trackId}`] = myId;
-
-      const remainingAfter = getRemainingTracks().filter(t => t.id !== trackId);
-      const unassignedAfter = getUnassignedPlayers().filter(p => p.id !== myId);
-      if (unassignedAfter.length === 0 || remainingAfter.length === 0) {
-        updates["phase"] = "DONE";
-      } else if (unassignedAfter.length === 1 && remainingAfter.length === 1) {
-        updates[`assigned/t${remainingAfter[0].id}`] = unassignedAfter[0].id;
-        updates["phase"] = "DONE";
-      }
-      roomRef.update(updates);
-    }
-
-    // =========================================================================
-    // 6. RPS MULTI-PLAYER TRANSACTION ENGINE (RACE-CONDITION SAFE)
-    // =========================================================================
-    function checkAutoResolveBattles() {
-      if (!roomState || roomState.phase !== "RESOLVE") return;
-      const rKey = "r" + roomState.round;
-      const battles = roomState.rounds?.[rKey]?.battles || {};
-      Object.values(battles).forEach((b) => {
-        if (b.winner) return;
-        const contenders = b.contenders || [];
-        const moves = b.moves || {};
-        if (contenders.length >= 2 && contenders.every(uid => moves[uid])) {
-          resolveBattleTransaction(rKey, b.trackId);
-        }
+      roomRef.child(`rankings/${myId}`).set(draftRank).then(() => {
+        render();
       });
     }
 
-    function resolveBattleTransaction(rKey, trackId) {
-      const bRef = roomRef.child(`rounds/${rKey}/battles/t${trackId}`);
-      const players = getPlayers();
-
-      bRef.transaction((b) => {
-        if (!b || b.winner) return;
-        const contenders = b.contenders || [];
-        const moves = b.moves || {};
-        if (!contenders.every(uid => moves[uid])) return;
-
-        const breakdown = contenders
-          .map(uid => `${players[uid]?.name || "?"}:${MOVE_EMOJI[moves[uid]].split(" ")[0]}`)
-          .join(" vs ");
-
-        const uniqueMoves = [...new Set(contenders.map(uid => moves[uid]))];
-
-        if (uniqueMoves.length === 1 || uniqueMoves.length === 3) {
-          // Tie: everyone replays
-          b.lastResult = `รอบย่อย ${b.subRound} เสมอ! (${breakdown}) — เป่าใหม่!`;
-          b.subRound = (b.subRound || 1) + 1;
-          b.moves = null;
-          return b;
-        }
-
-        // Exactly 2 unique moves -> one strictly beats the other
-        const has = (m) => uniqueMoves.includes(m);
-        let winMove = "rock";
-        if (has("rock") && has("scissors")) winMove = "rock";
-        else if (has("scissors") && has("paper")) winMove = "scissors";
-        else if (has("paper") && has("rock")) winMove = "paper";
-
-        const survivors = contenders.filter(uid => moves[uid] === winMove);
-        if (survivors.length === 1) {
-          b.winner = survivors[0];
-          b.lastResult = `รอบย่อย ${b.subRound} จบเกม! (${breakdown}) → ${players[survivors[0]]?.name || "?"} ชนะ!`;
-        } else {
-          b.contenders = survivors;
-          b.lastResult = `รอบย่อย ${b.subRound} คัดออก! (${breakdown}) → เหลือ ${survivors.length} คน เป่าต่อ!`;
-          b.subRound = (b.subRound || 1) + 1;
-          b.moves = null;
-        }
-        return b;
-      }, (err, committed, snap) => {
-        if (committed && snap.val()?.winner) {
-          roomRef.child(`assigned/t${trackId}`).set(snap.val().winner);
-        }
-      });
+    function toggleWantSwap() {
+      if (!myId) return;
+      const current = !!roomState?.swapFlags?.[myId];
+      roomRef.child(`swapFlags/${myId}`).set(!current);
     }
 
     // =========================================================================
-    // 7. ADMIN ACTIONS
+    // 6. ADMIN / MC ACTIONS (PEAM)
     // =========================================================================
     function toggleAdminAuth() {
       if (isAdmin) {
         isAdmin = false;
-        sessionStorage.removeItem("r4_draft_admin");
+        autoPlayOn = false;
+        sessionStorage.removeItem("r4_rsd_admin");
         render();
         return;
       }
-      const pin = prompt("ใส่รหัส Admin:");
+      const pin = prompt("ใส่รหัส Admin (สำหรับประธานรุ่น/MC):");
       if (pin === ADMIN_PIN) {
         isAdmin = true;
-        sessionStorage.setItem("r4_draft_admin", "1");
+        sessionStorage.setItem("r4_rsd_admin", "1");
         render();
       } else if (pin !== null) {
         alert("รหัสไม่ถูกต้องครับ");
@@ -444,145 +370,194 @@
     function adminRemovePlayer(uid) {
       const name = getPlayers()[uid]?.name || uid;
       if (!confirm(`ลบผู้เล่น "${name}" ออกจากห้อง?`)) return;
-      roomRef.child("players/" + uid).remove();
-    }
-
-    function adminStartPoll() {
-      const activeCount = getUnassignedPlayers().length;
-      if (activeCount < 2) {
-        alert("ต้องมีผู้เล่นที่ยังไม่ได้ Track อย่างน้อย 2 คนครับ");
-        return;
-      }
-      roomRef.update({ phase: "POLL" });
-    }
-
-    function adminToggleStrict() {
-      roomRef.update({ strictTop3: !(roomState.strictTop3 !== false) });
-    }
-
-    function adminGoToCommit() {
-      const rData = getCurrentRoundData();
-      const active = getUnassignedPlayers();
-      const missing = active.filter(p => !rData.polls?.[p.id]);
-      if (missing.length > 0) {
-        const names = missing.map(p => p.name).join(", ");
-        if (!confirm(`ยังมีคนไม่ส่ง Top 3 (${names}) — ต้องการเปิดเลขชนเลยไหม?`)) return;
-      }
-      roomRef.update({ phase: "COMMIT" });
-    }
-
-    function adminResolveRound() {
-      const rKey = "r" + roomState.round;
-      const rData = getCurrentRoundData();
-      const commits = rData.commits || {};
-      const active = getUnassignedPlayers();
-      const missing = active.filter(p => !commits[p.id]);
-      if (missing.length > 0) {
-        const names = missing.map(p => p.name).join(", ");
-        if (!confirm(`ยังมีคนไม่ล็อก Track (${names}) — ต้องการเฉลยเลยไหม?`)) return;
-      }
-
-      const groups = {};
-      Object.entries(commits).forEach(([uid, trackId]) => {
-        if (!groups[trackId]) groups[trackId] = [];
-        groups[trackId].push(uid);
-      });
-
       const updates = {};
-      const soloWins = {};
-      const battles = {};
-
-      Object.entries(groups).forEach(([trackIdStr, uids]) => {
-        const tId = parseInt(trackIdStr, 10);
-        if (uids.length === 1) {
-          updates[`assigned/t${tId}`] = uids[0];
-          soloWins["t" + tId] = uids[0];
-        } else if (uids.length >= 2) {
-          battles["t" + tId] = {
-            trackId: tId,
-            contenders: uids,
-            subRound: 1,
-            lastResult: "",
-            winner: null
-          };
-        }
-      });
-
-      updates[`rounds/${rKey}/soloWins`] = soloWins;
-      updates[`rounds/${rKey}/battles`] = Object.keys(battles).length ? battles : null;
-      updates["phase"] = "RESOLVE";
+      updates[`players/${uid}`] = null;
+      updates[`rankings/${uid}`] = null;
       roomRef.update(updates);
     }
 
-    function adminManualBattleWin(trackId, winnerUid) {
-      const pName = getPlayers()[winnerUid]?.name || "";
-      if (!confirm(`ยืนยันให้ "${pName}" ชนะ Track ${trackId} (เป่าสด/ตัดสินโดย Admin)?`)) return;
-      const rKey = "r" + roomState.round;
-      const updates = {};
-      updates[`rounds/${rKey}/battles/t${trackId}/winner`] = winnerUid;
-      updates[`rounds/${rKey}/battles/t${trackId}/lastResult`] = `ตัดสินผู้ชนะโดย Admin (เป่าสด): ${pName}`;
-      updates[`assigned/t${trackId}`] = winnerUid;
-      roomRef.update(updates);
-    }
+    function adminLockAndStartDraft() {
+      const players = getPlayerList();
+      const rankings = getRankings();
 
-    function adminNextRoundModeA() {
-      const unassigned = getUnassignedPlayers();
-      const remTracks = getRemainingTracks();
-      if (unassigned.length === 0) {
-        roomRef.update({ phase: "DONE" });
+      if (players.length < 2) {
+        alert("ต้องมีผู้เล่นอย่างน้อย 2 คนก่อนเริ่มสุ่มครับ");
         return;
       }
-      if (unassigned.length === 1 && remTracks.length === 1) {
-        const updates = {};
-        updates[`assigned/t${remTracks[0].id}`] = unassigned[0].id;
-        updates["phase"] = "DONE";
-        roomRef.update(updates);
-        return;
-      }
-      if (unassigned.length === 1 && remTracks.length > 1) {
-        roomRef.update({
-          queueOrder: [unassigned[0].id],
-          phase: "QUEUE"
-        });
-        return;
-      }
-      roomRef.update({
-        round: (roomState.round || 1) + 1,
-        phase: "POLL"
-      });
-    }
 
-    function adminSwitchToModeBQueue() {
-      const unassigned = getUnassignedPlayers().map(p => p.id);
-      if (unassigned.length <= 1) {
-        adminNextRoundModeA();
+      const missing = players.filter(p => !Array.isArray(rankings[p.id]) || rankings[p.id].length < 10);
+      if (missing.length > 0) {
+        alert(`ยังมีเพื่อนที่ยังส่งโพยไม่ครบ 10 อันดับ: ${missing.map(p => p.name).join(", ")}`);
         return;
       }
-      if (!confirm(`สุ่มคิวเรียงเลือก (โหมด B) สำหรับคนที่เหลือ ${unassigned.length} คน?`)) return;
-      for (let i = unassigned.length - 1; i > 0; i--) {
+
+      if (players.length !== 10) {
+        if (!confirm(`ตอนนี้มีผู้เล่น ${players.length} คน (ยังไม่ครบ 10 คน) — ต้องการเริ่มสุ่มเลยไหม?`)) return;
+      } else {
+        if (!confirm(`ยืนยันล็อกโพยทั้ง 10 คน และสุ่มคิว 1–10 ทันที?\n(ระบบจะบันทึก Roll # และเวลาไว้เพื่อความโปร่งใส)`)) return;
+      }
+
+      // 1. Fisher-Yates shuffle for fair Queue Order (1..N)
+      const order = players.map(p => p.id);
+      for (let i = order.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
-        [unassigned[i], unassigned[j]] = [unassigned[j], unassigned[i]];
+        [order[i], order[j]] = [order[j], order[i]];
       }
+
+      // 2. Deterministic Random Serial Dictatorship (RSD) Allocation
+      const taken = new Set();
+      const results = [];
+      order.forEach((uid, idx) => {
+        const pref = rankings[uid] || TRACKS.map(t => t.id);
+        let chosenTrack = pref.find(tid => !taken.has(tid));
+        if (!chosenTrack) {
+          chosenTrack = TRACKS.find(t => !taken.has(t.id))?.id;
+        }
+        taken.add(chosenTrack);
+        const rankIndex = pref.indexOf(chosenTrack) + 1; // 1-based preference rank (kept private!)
+        results.push({
+          queuePos: idx + 1,
+          uid: uid,
+          name: getPlayers()[uid]?.name || "?",
+          trackId: chosenTrack,
+          rankIndex: rankIndex
+        });
+      });
+
+      const nextRoll = (roomState?.rollCount || 0) + 1;
+      autoPlayOn = false;
+
       roomRef.update({
-        queueOrder: unassigned,
-        phase: "QUEUE"
+        phase: "DRAFT",
+        rollCount: nextRoll,
+        lockedAt: Date.now(),
+        results: results,
+        revealedCount: 0,
+        animatingQueue: null,
+        animatingAt: null,
+        swapFlags: null
+      });
+    }
+
+    function adminRevealNext() {
+      const results = getResults();
+      const revealed = roomState?.revealedCount || 0;
+      if (revealed >= results.length) {
+        roomRef.update({ phase: "DONE", animatingQueue: null });
+        return;
+      }
+      if (roomState?.animatingQueue) return;
+
+      const nextPos = revealed + 1;
+      roomRef.update({
+        animatingQueue: nextPos,
+        animatingAt: Date.now()
+      });
+
+      clearTimeout(adminRevealTimer);
+      adminRevealTimer = setTimeout(() => {
+        roomRef.update({
+          revealedCount: nextPos,
+          animatingQueue: null,
+          animatingAt: null
+        });
+      }, 2200);
+    }
+
+    function adminToggleAutoPlay() {
+      autoPlayOn = !autoPlayOn;
+      renderAdminPanel();
+      manageAutoPlay();
+    }
+
+    function manageAutoPlay() {
+      clearTimeout(autoPlayTimer);
+      if (!isAdmin || !autoPlayOn || roomState?.phase !== "DRAFT") return;
+      const results = getResults();
+      const revealed = roomState?.revealedCount || 0;
+      if (roomState?.animatingQueue) return;
+      if (revealed >= results.length) {
+        autoPlayOn = false;
+        renderAdminPanel();
+        return;
+      }
+      autoPlayTimer = setTimeout(() => {
+        if (autoPlayOn && roomState?.phase === "DRAFT" && !roomState?.animatingQueue) {
+          adminRevealNext();
+        }
+      }, 2200);
+    }
+
+    function adminGoToDone() {
+      const results = getResults();
+      autoPlayOn = false;
+      clearTimeout(adminRevealTimer);
+      clearTimeout(autoPlayTimer);
+      roomRef.update({
+        revealedCount: results.length,
+        animatingQueue: null,
+        animatingAt: null,
+        phase: "DONE"
+      });
+    }
+
+    function adminResetKeepPlayers() {
+      if (!confirm("รีเซ็ตผลสุ่มและโพยกลับไปหน้าเรียง 1–10 ใหม่ (เก็บรายชื่อเพื่อนเดิมไว้)?")) return;
+      autoPlayOn = false;
+      clearTimeout(adminRevealTimer);
+      clearTimeout(autoPlayTimer);
+      roomRef.update({
+        phase: "RANKING",
+        rankings: null,
+        results: null,
+        revealedCount: null,
+        animatingQueue: null,
+        animatingAt: null,
+        lockedAt: null,
+        swapFlags: null
       });
     }
 
     function adminResetAll() {
-      if (!confirm("⚠️ ล้างข้อมูลทั้งหมด (รวมรายชื่อและผลเลือก) เพื่อเริ่มใหม่ตั้งแต่ต้น?")) return;
-      roomRef.set({ phase: "LOBBY", round: 1, strictTop3: true });
+      if (!confirm("⚠️ ล้างห้องทั้งหมด (รวมรายชื่อผู้เล่น, โพย, และ Roll #) เพื่อเริ่มใหม่ตั้งแต่ต้น?")) return;
+      autoPlayOn = false;
+      clearTimeout(adminRevealTimer);
+      clearTimeout(autoPlayTimer);
+      roomRef.set({ phase: "RANKING", rollCount: 0 });
     }
 
-    function adminResetGameKeepPlayers() {
-      if (!confirm("รีเซ็ตเฉพาะผลเลือกกลับไปหน้า Lobby (เก็บรายชื่อผู้เล่นเดิมไว้)?")) return;
-      roomRef.update({
-        phase: "LOBBY",
-        round: 1,
-        assigned: null,
-        rounds: null,
-        queueOrder: null
-      });
+    // =========================================================================
+    // 7. SLOT-MACHINE ANIMATION (SYNCS ON ALL PHONES)
+    // =========================================================================
+    function manageSlotAnimation() {
+      clearInterval(slotInterval);
+      if (!roomState || roomState.phase !== "DRAFT" || !roomState.animatingQueue) return;
+
+      const results = getResults();
+      const revealed = roomState.revealedCount || 0;
+      const pool = results.slice(revealed).map(r => r.name);
+      if (pool.length === 0) return;
+
+      // Safety recovery if Admin refreshed mid-animation (>3s stuck)
+      if (isAdmin && roomState.animatingAt && (Date.now() - roomState.animatingAt > 3000)) {
+        roomRef.update({
+          revealedCount: roomState.animatingQueue,
+          animatingQueue: null,
+          animatingAt: null
+        });
+        return;
+      }
+
+      let idx = 0;
+      const el = document.getElementById("slotNameText");
+      if (el) el.textContent = pool[0];
+
+      slotInterval = setInterval(() => {
+        const slotEl = document.getElementById("slotNameText");
+        if (!slotEl) { clearInterval(slotInterval); return; }
+        idx = (idx + 1) % pool.length;
+        slotEl.textContent = pool[idx];
+      }, 85);
     }
 
     // =========================================================================
@@ -592,13 +567,20 @@
       if (!roomState) return;
       const players = getPlayers();
       const playerCount = Object.keys(players).length;
+      const phaseLabel = {
+        RANKING: "Phase 1: ส่งโพย 1–10",
+        DRAFT: "Phase 2: Live Draft",
+        DONE: "Phase 3: สรุปผล"
+      }[roomState.phase] || roomState.phase;
 
-      document.getElementById("headerSubtitle").textContent =
-        `รอบที่ ${roomState.round || 1} • Phase: ${roomState.phase} • ผู้เล่น ${playerCount} คน`;
+      document.getElementById("headerSubtitle").textContent = `${phaseLabel} • ผู้เล่น ${playerCount} คน`;
       document.getElementById("adminBtn").textContent = isAdmin ? "🔑 Admin (ON)" : "🔑 Admin";
-      document.getElementById("joinCountHint").textContent = `มีเพื่อนอยู่ในห้องแล้ว ${playerCount} คน`;
+      document.getElementById("joinCountHint").textContent = `มีเพื่อนอยู่ในห้องแล้ว ${playerCount}/10 คน`;
 
-      if (!myId || !players[myId]) {
+      const isPlayerJoined = !!(myId && players[myId]);
+
+      // Allow Admin Spectator/MC mode even without joining as a player!
+      if (!isPlayerJoined && !isAdmin) {
         document.getElementById("joinView").classList.remove("hidden");
         document.getElementById("appView").classList.add("hidden");
         return;
@@ -607,31 +589,67 @@
       document.getElementById("joinView").classList.add("hidden");
       document.getElementById("appView").classList.remove("hidden");
 
-      const me = players[myId];
-      const myTrack = getPlayerTrack(myId);
-
-      document.getElementById("userBar").innerHTML = `
-        <div class="flex items-center gap-2 flex-wrap">
-          <span class="font-bold text-slate-900">👤 ${esc(me.name)}</span>
-          ${myTrack
-            ? `<span class="bg-emerald-100 text-emerald-800 text-xs font-bold px-2.5 py-0.5 rounded-full">✅ ได้ Track ${myTrack} แล้ว</span>`
-            : `<span class="bg-amber-100 text-amber-800 text-xs font-medium px-2.5 py-0.5 rounded-full">⏳ ยังไม่ได้ Track</span>`
-          }
-        </div>
-        <button onclick="leaveRoom()" class="text-xs text-slate-400 hover:text-red-500 underline">เปลี่ยนชื่อ</button>
-      `;
-
+      renderUserBar(isPlayerJoined);
       renderAdminPanel();
 
       const content = document.getElementById("phaseContent");
       switch (roomState.phase) {
-        case "LOBBY": content.innerHTML = renderLobby(); break;
-        case "POLL": content.innerHTML = renderPoll(); break;
-        case "COMMIT": content.innerHTML = renderCommit(); break;
-        case "RESOLVE": content.innerHTML = renderResolve(); break;
-        case "QUEUE": content.innerHTML = renderQueue(); break;
-        case "DONE": content.innerHTML = renderDone(); break;
+        case "RANKING": content.innerHTML = renderRankingPhase(isPlayerJoined); break;
+        case "DRAFT": content.innerHTML = renderDraftPhase(); break;
+        case "DONE": content.innerHTML = renderDonePhase(isPlayerJoined); break;
       }
+    }
+
+    function renderUserBar(isPlayerJoined) {
+      const bar = document.getElementById("userBar");
+      if (!isPlayerJoined && isAdmin) {
+        bar.innerHTML = `
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-bold text-indigo-900">🎙️ โหมดประธานรุ่น / MC (จอกลาง)</span>
+            <span class="bg-indigo-100 text-indigo-700 text-xs font-medium px-2.5 py-0.5 rounded-full">ไม่ถูกนับเป็นผู้เล่น</span>
+          </div>
+          <button onclick="openJoinAsPlayer()" class="text-xs text-indigo-600 hover:underline font-medium">+ ลงชื่อเป็นผู้เล่นด้วย</button>
+        `;
+        return;
+      }
+
+      const me = getPlayers()[myId];
+      const submitted = Array.isArray(getRankings()[myId]) && getRankings()[myId].length === 10;
+      const myResult = getResults().find(r => r.uid === myId);
+      const revealed = roomState?.revealedCount || 0;
+      const isMyResultRevealed = myResult && (roomState.phase === "DONE" || myResult.queuePos <= revealed);
+
+      let badge = `<span class="bg-amber-100 text-amber-800 text-xs font-medium px-2.5 py-0.5 rounded-full">⏳ ยังไม่ส่งโพย</span>`;
+      if (isMyResultRevealed) {
+        badge = `<span class="bg-emerald-100 text-emerald-800 text-xs font-bold px-2.5 py-0.5 rounded-full">✅ ได้ Track ${myResult.trackId} (คิวที่ ${myResult.queuePos})</span>`;
+      } else if (roomState.phase === "DRAFT") {
+        badge = `<span class="bg-indigo-100 text-indigo-800 text-xs font-medium px-2.5 py-0.5 rounded-full">🎲 กำลังลุ้นคิว...</span>`;
+      } else if (submitted) {
+        badge = `<span class="bg-emerald-100 text-emerald-800 text-xs font-bold px-2.5 py-0.5 rounded-full">✅ ส่งโพย 1–10 แล้ว</span>`;
+      }
+
+      bar.innerHTML = `
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="font-bold text-slate-900">👤 ${esc(me.name)}</span>
+          ${badge}
+        </div>
+        <button onclick="leaveRoom()" class="text-xs text-slate-400 hover:text-red-500 underline">เปลี่ยนชื่อ</button>
+      `;
+    }
+
+    function openJoinAsPlayer() {
+      const name = prompt("ใส่ชื่อเล่นของคุณเพื่อเข้าร่วมเป็นผู้เล่น 1 ใน 10 คนด้วย:");
+      if (!name || !name.trim()) return;
+      const uid = "p_" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem("r4_rsd_uid", uid);
+      myId = uid;
+      draftRank = [];
+      draftSynced = true;
+      roomRef.child("players/" + uid).set({
+        id: uid,
+        name: name.trim(),
+        joinedAt: Date.now()
+      });
     }
 
     function renderAdminPanel() {
@@ -643,441 +661,449 @@
       panel.classList.remove("hidden");
 
       const phase = roomState.phase;
-      const rData = getCurrentRoundData();
-      const active = getUnassignedPlayers();
-      const pollDone = active.filter(p => rData.polls?.[p.id]).length;
-      const commitDone = active.filter(p => rData.commits?.[p.id]).length;
-      const battles = Object.values(rData.battles || {});
-      const pendingBattles = battles.filter(b => !b.winner).length;
+      const players = getPlayerList();
+      const rankings = getRankings();
+      const readyCount = players.filter(p => Array.isArray(rankings[p.id]) && rankings[p.id].length === 10).length;
+      const results = getResults();
+      const revealed = roomState.revealedCount || 0;
+      const isAnim = !!roomState.animatingQueue;
 
-      let actionButtons = "";
-      if (phase === "LOBBY") {
-        actionButtons = `
-          <button onclick="adminStartPoll()" class="bg-emerald-500 hover:bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg text-sm">
-            ▶ เริ่มรอบที่ 1 (เปิดส่ง Top 3 ลับ)
-          </button>
-          <button onclick="adminToggleStrict()" class="bg-slate-700 hover:bg-slate-600 text-xs px-3 py-2 rounded-lg">
-            กฎล็อกเฉพาะ Top 3: <b>${roomState.strictTop3 !== false ? "เปิด" : "ปิด"}</b>
+      let controls = "";
+      if (phase === "RANKING") {
+        controls = `
+          <span class="text-xs text-slate-300">ส่งโพยครบแล้ว <b>${readyCount}/${players.length}</b> คน</span>
+          <button onclick="adminLockAndStartDraft()"
+            class="bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-2 rounded-lg text-sm shadow">
+            🔒 ล็อกโพย & เริ่ม Live Draft (สุ่มคิว 1–${players.length})
           </button>`;
-      } else if (phase === "POLL") {
-        actionButtons = `
-          <span class="text-xs text-slate-300">ส่งแล้ว ${pollDone}/${active.length} คน</span>
-          <button onclick="adminGoToCommit()" class="bg-amber-500 hover:bg-amber-600 text-slate-900 font-bold px-4 py-2 rounded-lg text-sm">
-            👀 เปิดยอดซ้ำ & ให้ทุกคนกดล็อก →
-          </button>`;
-      } else if (phase === "COMMIT") {
-        actionButtons = `
-          <span class="text-xs text-slate-300">ล็อกแล้ว ${commitDone}/${active.length} คน</span>
-          <button onclick="adminResolveRound()" class="bg-rose-500 hover:bg-rose-600 text-white font-bold px-4 py-2 rounded-lg text-sm">
-            🔥 เฉลยผล & เริ่มเป่ายิ้งฉุบ!
-          </button>`;
-      } else if (phase === "RESOLVE") {
-        if (pendingBattles > 0) {
-          actionButtons = `<span class="text-xs text-amber-300">⏳ รอผลเป่ายิ้งฉุบอีก ${pendingBattles} คู่ (หรือกดเลือกผู้ชนะสดด้านล่าง)</span>`;
+      } else if (phase === "DRAFT") {
+        if (revealed < results.length) {
+          controls = `
+            <button onclick="adminRevealNext()" ${isAnim ? "disabled" : ""}
+              class="px-4 py-2 rounded-lg text-sm font-bold shadow ${isAnim ? "bg-slate-600 text-slate-300 cursor-wait" : "bg-amber-400 hover:bg-amber-300 text-slate-900"}">
+              ${isAnim ? `🎰 กำลังสุ่มคิวที่ ${roomState.animatingQueue}...` : `🎲 เปิดคิวที่ ${revealed + 1} / ${results.length}`}
+            </button>
+            <button onclick="adminToggleAutoPlay()"
+              class="px-3 py-2 rounded-lg text-xs font-bold ${autoPlayOn ? "bg-rose-500 hover:bg-rose-600 text-white" : "bg-indigo-500 hover:bg-indigo-600 text-white"}">
+              ${autoPlayOn ? "⏸ หยุด Auto-Play" : "▶ Auto-Play ไหลอัตโนมัติ"}
+            </button>
+            <button onclick="adminGoToDone()" class="text-xs bg-slate-700 hover:bg-slate-600 px-3 py-2 rounded-lg">
+              ⏭ ข้ามไปหน้าสรุป
+            </button>`;
         } else {
-          const rem = getUnassignedPlayers().length;
-          actionButtons = rem === 0
-            ? `<button onclick="adminNextRoundModeA()" class="bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-2 rounded-lg text-sm">🏆 สรุปผลทั้งหมด (จบเกม)</button>`
-            : `<button onclick="adminNextRoundModeA()" class="bg-indigo-500 hover:bg-indigo-600 text-white font-bold px-4 py-2 rounded-lg text-sm">
-                🔁 โหมด A: วนลูปรอบที่ ${roomState.round + 1} (เหลือ ${rem} คน)
-              </button>
-              <button onclick="adminSwitchToModeBQueue()" class="bg-amber-500 hover:bg-amber-600 text-slate-900 font-bold px-4 py-2 rounded-lg text-sm">
-                🎲 โหมด B: สุ่มคิวให้ ${rem} คนที่เหลือเลือกเรียงคิว
-              </button>`;
+          controls = `
+            <button onclick="adminGoToDone()" class="bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-2 rounded-lg text-sm shadow">
+              🏆 ไปหน้าสรุปผล & ใบเสร็จส่วนตัว →
+            </button>`;
         }
+      } else if (phase === "DONE") {
+        controls = `<span class="text-xs text-emerald-300">✅ จบการสุ่มแล้ว (Roll #${roomState.rollCount || 1} • ล็อกเมื่อ ${formatTime(roomState.lockedAt)})</span>`;
       }
 
       panel.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div class="text-xs font-bold uppercase tracking-wider text-indigo-300">🛠️ Admin Control Panel</div>
+          <div class="text-xs font-bold uppercase tracking-wider text-indigo-300">🎙️ MC / Admin Control (Peam)</div>
           <div class="flex gap-2">
-            <button onclick="adminResetGameKeepPlayers()" class="text-[11px] bg-slate-700 hover:bg-slate-600 px-2.5 py-1 rounded">รีเซ็ตเกม (เก็บชื่อ)</button>
+            <button onclick="adminResetKeepPlayers()" class="text-[11px] bg-slate-700 hover:bg-slate-600 px-2.5 py-1 rounded">รีเซ็ตโพย (เก็บชื่อ)</button>
             <button onclick="adminResetAll()" class="text-[11px] bg-red-900/70 hover:bg-red-800 text-red-200 px-2.5 py-1 rounded">ล้างห้องทั้งหมด</button>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2">${actionButtons || '<span class="text-xs text-slate-400">กำลังอยู่ในโหมดอัตโนมัติ</span>'}</div>
+        <div class="flex flex-wrap items-center gap-2">${controls}</div>
       `;
     }
 
-    function renderLobby() {
-      const players = Object.values(getPlayers()).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
-      return `
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-          <div class="flex items-center justify-between mb-3">
-            <h2 class="font-bold text-lg">🚪 ห้องรอผู้เล่น (${players.length}/10 คน)</h2>
-            <span class="text-xs bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded-full font-medium">รอ Admin กดเริ่ม</span>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            ${players.map((p, i) => `
-              <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center justify-between text-sm">
-                <span class="truncate font-medium">${i + 1}. ${esc(p.name)}</span>
-                ${isAdmin ? `<button onclick="adminRemovePlayer('${p.id}')" class="text-xs text-red-400 hover:text-red-600 ml-1">✕</button>` : ""}
-              </div>
-            `).join("")}
-          </div>
-          <div class="mt-5 p-3.5 bg-slate-50 rounded-xl text-xs text-slate-600 space-y-1">
-            <p class="font-bold text-slate-800">กติกาการเลือก:</p>
-            <p>1. <b>ส่ง Top 3 ลับ:</b> เลือก Track ที่อยากได้ 3 อันดับแบบไม่มีใครเห็น</p>
-            <p>2. <b>เปิดยอดซ้ำ & วัดใจล็อก 1 Track:</b> เห็นว่ามีเพื่อนคนอื่นเล็งซ้ำกี่คน (ไม่นับตัวเรา) แล้วกดล็อก 1 Track ที่จะลงสู้จริง</p>
-            <p>3. <b>เฉลย & เป่ายิ้งฉุบ:</b> ไม่ซ้ำได้ทันที! ถ้าซ้ำเป่ายิ้งฉุบตัดสิน คนแพ้ไปลุยต่อรอบถัดไป</p>
-          </div>
-        </div>`;
-    }
+    // -------------------------------------------------------------------------
+    // PAGE 1: SEALED RANKING 1-10
+    // -------------------------------------------------------------------------
+    function renderRankingPhase(isPlayerJoined) {
+      const players = getPlayerList();
+      const rankings = getRankings();
+      const readyCount = players.filter(p => Array.isArray(rankings[p.id]) && rankings[p.id].length === 10).length;
 
-    function renderPoll() {
-      const rData = getCurrentRoundData();
-      const active = getUnassignedPlayers();
-      const myTrack = getPlayerTrack(myId);
-      const remTracks = getRemainingTracks();
-      const maxPicks = Math.min(3, remTracks.length);
-      const submittedPoll = rData.polls?.[myId];
-
-      const statusChips = active.map(p => {
-        const done = !!rData.polls?.[p.id];
-        return `<span class="text-xs px-2.5 py-1 rounded-full border ${done ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-slate-50 border-slate-200 text-slate-500"}">
-          ${done ? "✅" : "⏳"} ${esc(p.name)}
-        </span>`;
-      }).join("");
-
-      if (myTrack) {
-        return `
-          <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 text-center">
-            <div class="text-3xl mb-1">🎉</div>
-            <h2 class="font-bold text-lg text-emerald-900">คุณได้ Track ${myTrack} เรียบร้อยแล้ว!</h2>
-            <p class="text-sm text-emerald-700 mt-1">นั่งเชียร์เพื่อนๆ ที่กำลังส่ง Top ${maxPicks} ลับในรอบที่ ${roomState.round} ได้เลยครับ</p>
-            <div class="flex flex-wrap justify-center gap-1.5 mt-4">${statusChips}</div>
-          </div>`;
-      }
-
-      return `
+      const statusGrid = `
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-          <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
-            <h2 class="font-bold text-base sm:text-lg">🤫 รอบที่ ${roomState.round} — Phase 1: ส่งลำดับลับ (Top ${maxPicks})</h2>
-            <span class="text-xs text-slate-500">เลือกแล้ว ${draftPoll.length}/${maxPicks}</span>
+          <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
+            <h2 class="font-bold text-base">👥 สถานะการส่งโพยลับ (${readyCount}/${players.length} คน)</h2>
+            <span class="text-[11px] text-slate-400">🔒 โพยทุกคนถูกเก็บเป็นความลับ</span>
           </div>
-          <p class="text-xs text-slate-500 mb-3">แตะการ์ดตามลำดับที่อยากได้ (1 → ${maxPicks}) ไม่มีใครเห็นโพยของคุณจนกว่าจะเฉลย</p>
-          <div class="flex flex-wrap gap-1.5 mb-4">${statusChips}</div>
-
-          ${submittedPoll ? `
-            <div class="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 flex items-center justify-between flex-wrap gap-2">
-              <span>✅ ส่งแล้ว: <b>${submittedPoll.map((id, i) => `#${i+1} Track ${id}`).join(" | ")}</b> (แก้และกดส่งใหม่ได้ก่อนปิดรอบ)</span>
-            </div>` : ""}
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            ${remTracks.map(t => {
-              const rankIdx = draftPoll.indexOf(t.id);
-              const isSelected = rankIdx >= 0;
-              return `
-                <button onclick="togglePollTrack(${t.id})"
-                  class="text-left p-3 rounded-xl border-2 transition ${isSelected ? "border-indigo-600 bg-indigo-50/50 shadow-sm" : "border-slate-200 bg-white hover:border-slate-300"}">
-                  <div class="flex items-center justify-between">
-                    <span class="font-bold text-base">Track ${t.id}</span>
-                    ${isSelected
-                      ? `<span class="bg-indigo-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">อันดับ #${rankIdx + 1}</span>`
-                      : `<span class="text-xs text-slate-400">แตะเพื่อเลือก</span>`
-                    }
-                  </div>
-                  ${miniTrackStrip(t)}
-                </button>`;
-            }).join("")}
-          </div>
-
-          <div class="mt-4 sticky bottom-3">
-            <button onclick="submitPoll()"
-              class="w-full py-3.5 rounded-xl font-bold text-white shadow-lg transition ${draftPoll.length === maxPicks ? "bg-indigo-600 hover:bg-indigo-700" : "bg-slate-400 cursor-not-allowed"}">
-              ${submittedPoll ? "อัปเดตลำดับลับ" : `ส่งลำดับลับ (${draftPoll.length}/${maxPicks})`}
-            </button>
-          </div>
-        </div>`;
-    }
-
-    function renderCommit() {
-      const rData = getCurrentRoundData();
-      const active = getUnassignedPlayers();
-      const myTrack = getPlayerTrack(myId);
-      const remTracks = getRemainingTracks();
-      const polls = rData.polls || {};
-      const myPoll = Array.isArray(polls[myId]) ? polls[myId] : [];
-      const myCommitted = rData.commits?.[myId];
-      const strict = roomState.strictTop3 !== false;
-
-      // Count overlap from OTHER players only (excluding myId)
-      const otherFirst = {};
-      const otherBackup = {};
-      Object.entries(polls).forEach(([uid, arr]) => {
-        if (uid === myId || !Array.isArray(arr)) return;
-        if (arr[0]) otherFirst[arr[0]] = (otherFirst[arr[0]] || 0) + 1;
-        arr.slice(1).forEach(tid => {
-          if (tid && tid !== arr[0]) {
-            otherBackup[tid] = (otherBackup[tid] || 0) + 1;
+          ${players.length === 0
+            ? `<p class="text-sm text-slate-400 text-center py-4">รอเพื่อนๆ เข้าห้อง...</p>`
+            : `<div class="flex flex-wrap gap-1.5">
+                ${players.map(p => {
+                  const done = Array.isArray(rankings[p.id]) && rankings[p.id].length === 10;
+                  return `<span class="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border ${done ? "bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold" : "bg-slate-50 border-slate-200 text-slate-500"}">
+                    ${done ? "✅" : "⏳"} ${esc(p.name)}
+                    ${isAdmin ? `<button onclick="adminRemovePlayer('${p.id}')" class="text-red-400 hover:text-red-600 ml-0.5 font-bold">×</button>` : ""}
+                  </span>`;
+                }).join("")}
+              </div>`
           }
-        });
-      });
+        </div>`;
 
-      const statusChips = active.map(p => {
-        const done = !!rData.commits?.[p.id];
-        return `<span class="text-xs px-2.5 py-1 rounded-full border ${done ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-slate-50 border-slate-200 text-slate-500"}">
-          ${done ? "🔒" : "⏳"} ${esc(p.name)}
-        </span>`;
-      }).join("");
-
-      if (myTrack) {
+      if (!isPlayerJoined) {
         return `
-          <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 text-center">
-            <h2 class="font-bold text-lg text-emerald-900">คุณได้ Track ${myTrack} แล้ว — รอเพื่อนๆ กดล็อก Track รอบที่ ${roomState.round}</h2>
-            <div class="flex flex-wrap justify-center gap-1.5 mt-4">${statusChips}</div>
+          ${statusGrid}
+          <div class="bg-indigo-50 border border-indigo-200 rounded-2xl p-5 text-center text-sm text-indigo-900">
+            <p class="font-bold text-base">🎙️ หน้าจอ MC / ประธานรุ่นพร้อมแล้ว</p>
+            <p class="mt-1 text-xs text-indigo-700">รอเพื่อนๆ ส่งโพยลับ 1–10 ให้ครบทุกคน แล้วกดปุ่มสีเขียว <b>"🔒 ล็อกโพย & เริ่ม Live Draft"</b> ด้านบนได้เลยครับ</p>
           </div>`;
       }
 
-      const allowedTracks = (strict && myPoll.length > 0)
-        ? myPoll.map(id => TRACKS.find(t => t.id === id)).filter(Boolean)
-        : remTracks;
+      const mySubmitted = rankings[myId];
+      const isSubmitted = Array.isArray(mySubmitted) && mySubmitted.length === 10;
+      const unrankedTracks = TRACKS.filter(t => !draftRank.includes(t.id));
 
       return `
-        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-          <h2 class="font-bold text-base sm:text-lg mb-1">👀 รอบที่ ${roomState.round} — Phase 2: ดูยอดซ้ำ & วัดใจล็อก 1 Track</h2>
-          <p class="text-xs text-slate-500 mb-3">
-            ตัวเลขด้านล่างคือยอดของ <b>เพื่อนคนอื่น (ไม่นับตัวคุณ)</b> จากโพลลับ Phase 1 — ถ้าทั้งสองช่องเป็น <b>0 คน</b> แปลว่าไม่มีเพื่อนคนอื่นเล็ง Track นี้ไว้เลย!
-          </p>
-          <div class="flex flex-wrap gap-1.5 mb-4">${statusChips}</div>
+        ${statusGrid}
 
-          ${myCommitted ? `
-            <div class="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
-              🔒 คุณล็อก <b>Track ${myCommitted}</b> ไว้แล้ว (เปลี่ยนใจได้ก่อน Admin กดเฉลย)
-            </div>` : ""}
-
-          <div class="space-y-3">
-            ${allowedTracks.map((t) => {
-              const rankIdx = myPoll.indexOf(t.id);
-              const o1 = otherFirst[t.id] || 0;
-              const oBackup = otherBackup[t.id] || 0;
-              const isSelected = draftCommit === t.id;
-              const isCompletelyClear = (o1 === 0 && oBackup === 0);
-
-              return `
-                <button onclick="selectCommitTrack(${t.id})"
-                  class="w-full text-left p-3.5 rounded-xl border-2 transition ${isSelected ? "border-rose-600 bg-rose-50/50 shadow-sm" : "border-slate-200 hover:border-slate-300 bg-white"}">
-                  <div class="flex items-center justify-between flex-wrap gap-2">
-                    <div class="flex items-center gap-2">
-                      ${rankIdx >= 0 ? `<span class="bg-slate-800 text-white text-xs font-bold px-2 py-0.5 rounded">#${rankIdx + 1} ของคุณ</span>` : ""}
-                      <span class="font-bold text-base">Track ${t.id}</span>
-                      ${isCompletelyClear ? `<span class="text-[11px] bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-full">✨ โล่ง!</span>` : ""}
-                    </div>
-                    <div class="flex items-center flex-wrap gap-1.5 text-xs">
-                      <span class="px-2 py-0.5 rounded-full font-bold ${o1 === 0 ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}">
-                        เพื่อนลง #1: ${o1} คน
-                      </span>
-                      <span class="px-2 py-0.5 rounded-full font-medium ${oBackup === 0 ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-100 text-amber-800"}">
-                        เพื่อนเล็งสำรอง (#2-#3): ${oBackup} คน
-                      </span>
-                    </div>
-                  </div>
-                  ${miniTrackStrip(t)}
-                </button>`;
-            }).join("")}
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-4">
+          <div class="flex items-start justify-between flex-wrap gap-2">
+            <div>
+              <h2 class="font-bold text-base sm:text-lg">📝 Phase 1: เรียงลำดับ Track ที่ชอบ (#1 → #10)</h2>
+              <p class="text-xs text-slate-500 mt-0.5">
+                เรียงตามใจจริง 100% ได้เลย (ระบบสุ่มคิว 1–10 แล้วหยิบอันดับดีสุดที่ยังว่างให้คุณอัตโนมัติ)
+              </p>
+            </div>
+            <div class="flex gap-1.5">
+              ${draftRank.length < 10 ? `
+                <button onclick="autoFillRemaining()" class="text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2.5 py-1.5 rounded-lg font-semibold">
+                  ⚡ เติมที่เหลืออัตโนมัติ
+                </button>` : ""}
+              ${draftRank.length > 0 ? `
+                <button onclick="clearDraftRank()" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-1.5 rounded-lg">
+                  ล้างใหม่
+                </button>` : ""}
+            </div>
           </div>
 
-          <div class="mt-4 sticky bottom-3">
-            <button onclick="submitCommit()"
-              class="w-full py-3.5 rounded-xl font-bold text-white shadow-lg transition ${draftCommit ? "bg-rose-600 hover:bg-rose-700" : "bg-slate-400 cursor-not-allowed"}">
-              ${draftCommit ? `🔒 ยืนยันล็อก Track ${draftCommit}` : "เลือก 1 Track ด้านบนก่อน"}
+          ${isSubmitted ? `
+            <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900">
+              <b>✅ ส่งโพยลับแล้ว!</b> (${mySubmitted.map((id, i) => `#${i+1}:T${id}`).join(" → ")})
+              <span class="block text-[11px] text-emerald-700 mt-0.5">สามารถปรับลำดับและกดอัปเดตใหม่ได้ตลอดก่อนประธานรุ่นกดล็อกโพย</span>
+            </div>` : ""}
+
+          <!-- Selected Ranked List -->
+          ${draftRank.length > 0 ? `
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wide text-indigo-700 mb-2">
+                ⭐ ลำดับของคุณตอนนี้ (${draftRank.length}/10)
+              </h3>
+              <div class="space-y-2">
+                ${draftRank.map((tid, idx) => {
+                  const t = getTrackById(tid);
+                  return `
+                    <div class="p-2.5 rounded-xl border-2 border-indigo-200 bg-indigo-50/40 flex items-center justify-between gap-2">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2">
+                          <span class="bg-indigo-600 text-white text-xs font-extrabold px-2 py-0.5 rounded-md">#${idx + 1}</span>
+                          <span class="font-bold text-sm sm:text-base">Track ${t.id}</span>
+                        </div>
+                        ${miniTrackStrip(t)}
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button onclick="moveRank(${idx}, -1)" ${idx === 0 ? "disabled" : ""}
+                          class="w-7 h-7 rounded-lg border bg-white text-xs font-bold ${idx === 0 ? "opacity-30" : "hover:bg-slate-100"}">↑</button>
+                        <button onclick="moveRank(${idx}, 1)" ${idx === draftRank.length - 1 ? "disabled" : ""}
+                          class="w-7 h-7 rounded-lg border bg-white text-xs font-bold ${idx === draftRank.length - 1 ? "opacity-30" : "hover:bg-slate-100"}">↓</button>
+                        <button onclick="toggleRankTrack(${t.id})"
+                          class="w-7 h-7 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold">✕</button>
+                      </div>
+                    </div>`;
+                }).join("")}
+              </div>
+            </div>` : ""}
+
+          <!-- Unranked Pool -->
+          ${unrankedTracks.length > 0 ? `
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">
+                👇 แตะ Track เพื่อใส่เป็นอันดับ #${draftRank.length + 1} (เหลืออีก ${unrankedTracks.length})
+              </h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                ${unrankedTracks.map(t => `
+                  <button onclick="toggleRankTrack(${t.id})"
+                    class="text-left p-3 rounded-xl border border-slate-200 bg-white hover:border-indigo-400 hover:bg-indigo-50/30 transition">
+                    <div class="flex items-center justify-between">
+                      <span class="font-bold text-base">Track ${t.id}</span>
+                      <span class="text-xs text-indigo-600 font-medium">+ ใส่เป็น #${draftRank.length + 1}</span>
+                    </div>
+                    ${miniTrackStrip(t)}
+                  </button>
+                `).join("")}
+              </div>
+            </div>` : ""}
+
+          <!-- Submit Button -->
+          <div class="sticky bottom-3 pt-2">
+            <button onclick="submitRanking()"
+              class="w-full py-3.5 rounded-xl font-bold text-white shadow-lg transition ${draftRank.length === 10 ? "bg-indigo-600 hover:bg-indigo-700" : "bg-slate-400 cursor-not-allowed"}">
+              ${draftRank.length === 10
+                ? (isSubmitted ? "💾 อัปเดตโพยลับ 1–10" : "🔒 ส่งโพยลับ 1–10 เลย")
+                : `เลือกให้ครบ 10 อันดับก่อน (${draftRank.length}/10)`}
             </button>
           </div>
         </div>`;
     }
 
-    function renderResolve() {
-      const players = getPlayers();
-      const rData = getCurrentRoundData();
-      const soloWins = rData.soloWins || {};
-      const battles = Object.values(rData.battles || {});
+    // -------------------------------------------------------------------------
+    // PAGE 2: LIVE NBA DRAFT STAGE (STYLE A)
+    // -------------------------------------------------------------------------
+    function renderDraftPhase() {
+      const results = getResults();
+      const revealedCount = roomState.revealedCount || 0;
+      const animQueue = roomState.animatingQueue;
+      const revealedList = results.slice(0, revealedCount);
+      const latestPick = revealedList.length > 0 ? revealedList[revealedList.length - 1] : null;
+      const takenMap = {};
+      revealedList.forEach(r => { takenMap[r.trackId] = r; });
 
-      const soloHtml = Object.keys(soloWins).length === 0
-        ? `<p class="text-xs text-slate-400">รอบนี้ไม่มี Track ที่ได้แบบไร้คู่แข่ง</p>`
-        : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            ${Object.entries(soloWins).map(([tk, uid]) => `
-              <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
-                <span class="font-bold text-emerald-900">Track ${tk.slice(1)}</span>
-                <span class="text-sm font-semibold text-emerald-800">🎉 ${esc(players[uid]?.name)} (ได้ทันที!)</span>
-              </div>
-            `).join("")}
+      // Spotlight Stage Content (PRIVACY: Only shows Queue # + Name + Track ID, NEVER preference rank!)
+      let stageHtml = "";
+      if (animQueue) {
+        stageHtml = `
+          <div class="py-6 text-center space-y-3">
+            <div class="inline-block bg-amber-400/20 text-amber-300 border border-amber-400/40 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">
+              🎰 กำลังสุ่มผู้โชคดี คิวที่ ${animQueue} / ${results.length}
+            </div>
+            <div id="slotNameText" class="text-4xl sm:text-5xl font-extrabold tracking-tight text-white py-2">
+              ...
+            </div>
+            <p class="text-xs text-slate-400">ลุ้นพร้อมกันทั้งห้อง...</p>
           </div>`;
-
-      const battleHtml = battles.length === 0
-        ? `<p class="text-xs text-slate-500">ไม่มีคู่ชนในรอบนี้ 🎉</p>`
-        : battles.map(b => {
-            const contenders = b.contenders || [];
-            const moves = b.moves || {};
-            const iAmIn = contenders.includes(myId);
-            const myMove = moves[myId];
-
-            if (b.winner) {
-              return `
-                <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-300">
-                  <div class="flex items-center justify-between flex-wrap gap-2">
-                    <span class="font-bold text-base text-emerald-900">🏆 Track ${b.trackId} — ผู้ชนะ: ${esc(players[b.winner]?.name)}</span>
-                  </div>
-                  <p class="text-xs text-emerald-700 mt-1">${esc(b.lastResult)}</p>
-                </div>`;
+      } else if (latestPick) {
+        const t = getTrackById(latestPick.trackId);
+        const isMe = latestPick.uid === myId;
+        stageHtml = `
+          <div class="animate-pop py-3 text-center space-y-3">
+            <div class="inline-block bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-xs font-bold px-3 py-1 rounded-full">
+              🎉 คิวที่ ${latestPick.queuePos} / ${results.length} ${isMe ? "• คิวของคุณ!" : ""}
+            </div>
+            <div class="text-2xl sm:text-3xl font-extrabold text-white">
+              ${esc(latestPick.name)}
+              <span class="text-slate-400 font-normal mx-1">→</span>
+              <span class="text-amber-300">ได้ Track ${latestPick.trackId}</span>
+            </div>
+            <div class="flex justify-center">
+              <div class="bg-white/10 rounded-xl px-3 py-2 inline-block">
+                ${miniTrackStrip(t)}
+              </div>
+            </div>
+            ${revealedCount >= results.length
+              ? `<p class="text-xs text-emerald-300 font-semibold pt-1">🏁 เปิดครบทุกคิวแล้ว! รอประธานรุ่นกดไปหน้าสรุปผล & ใบเสร็จส่วนตัว</p>`
+              : `<p class="text-xs text-slate-400">พร้อมเปิดคิวที่ ${revealedCount + 1}...</p>`
             }
+          </div>`;
+      } else {
+        stageHtml = `
+          <div class="py-8 text-center space-y-2">
+            <div class="text-4xl">🎙️</div>
+            <h2 class="text-xl sm:text-2xl font-extrabold text-white">ล็อกโพยครบ ${results.length} คนเรียบร้อย!</h2>
+            <p class="text-xs sm:text-sm text-slate-300">เตรียมลุ้นคิวที่ 1 พร้อมกัน — รอประธานรุ่น (Peam) กดเปิดคิวได้เลย</p>
+          </div>`;
+      }
 
-            return `
-              <div class="p-4 rounded-xl bg-white border-2 border-amber-400 shadow-sm space-y-3">
-                <div class="flex items-center justify-between flex-wrap gap-2">
-                  <span class="font-bold text-base text-amber-900">⚔️ ชิง Track ${b.trackId} (เป่ายิ้งฉุบรอบย่อย ${b.subRound || 1})</span>
-                  <span class="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-medium">
-                    ผู้เข้าชิง ${contenders.length} คน
-                  </span>
-                </div>
+      return `
+        <!-- Trust Seal -->
+        <div class="flex items-center justify-between flex-wrap gap-2 bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2 text-[11px] text-slate-600">
+          <span>🔒 <b>โพยถูกล็อกแล้ว</b> (Roll #${roomState.rollCount || 1} • เวลา ${formatTime(roomState.lockedAt)})</span>
+          <span>เปิดแล้ว <b>${revealedCount}/${results.length}</b> คิว</span>
+        </div>
 
-                ${b.lastResult ? `<div class="text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded-lg font-medium">${esc(b.lastResult)}</div>` : ""}
+        <!-- Main Spotlight Stage -->
+        <div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 rounded-2xl p-5 shadow-lg border border-indigo-500/30">
+          ${stageHtml}
+        </div>
 
-                <div class="flex flex-wrap gap-1.5">
-                  ${contenders.map(uid => `
-                    <span class="text-xs px-2.5 py-1 rounded-full border ${moves[uid] ? "bg-indigo-50 border-indigo-300 text-indigo-800 font-semibold" : "bg-slate-50 border-slate-200 text-slate-500"}">
-                      ${moves[uid] ? "✅ ออกแล้ว" : "⏳ กำลังคิด"} • ${esc(players[uid]?.name)}
-                    </span>
+        <!-- 2-Column Live Board -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- Left: Revealed Queue Ladder -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <h3 class="font-bold text-sm text-slate-800 mb-3">🏆 ลำดับคิวที่เปิดแล้ว (${revealedCount}/${results.length})</h3>
+            ${revealedList.length === 0
+              ? `<p class="text-xs text-slate-400 text-center py-6">ยังไม่ได้เปิดคิวที่ 1</p>`
+              : `<div class="space-y-1.5">
+                  ${revealedList.map(r => `
+                    <div class="flex items-center justify-between px-3 py-2 rounded-xl border ${r.uid === myId ? "bg-indigo-50 border-indigo-300" : "bg-slate-50 border-slate-200"}">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="text-xs font-extrabold w-6 h-6 rounded-full bg-slate-800 text-white flex items-center justify-center shrink-0">${r.queuePos}</span>
+                        <span class="font-bold text-sm truncate">${esc(r.name)}</span>
+                      </div>
+                      <span class="text-xs font-extrabold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg shrink-0">
+                        Track ${r.trackId}
+                      </span>
+                    </div>
                   `).join("")}
+                </div>`
+            }
+          </div>
+
+          <!-- Right: Track Board (Available vs Taken) -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <h3 class="font-bold text-sm text-slate-800 mb-3">📋 สถานะ Track 1–10 (ว่าง vs เต็ม)</h3>
+            <div class="grid grid-cols-2 gap-2">
+              ${TRACKS.map(t => {
+                const owner = takenMap[t.id];
+                return `
+                  <div class="p-2.5 rounded-xl border transition ${owner ? "bg-emerald-50/70 border-emerald-200" : "bg-white border-slate-200"}">
+                    <div class="flex items-center justify-between">
+                      <span class="font-bold text-sm ${owner ? "text-emerald-900 line-through decoration-emerald-500/60" : "text-slate-800"}">Track ${t.id}</span>
+                      ${owner
+                        ? `<span class="text-[10px] bg-emerald-600 text-white px-1.5 py-0.5 rounded font-bold">คิว ${owner.queuePos}</span>`
+                        : `<span class="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">ว่าง</span>`
+                      }
+                    </div>
+                    <div class="text-xs mt-1 truncate ${owner ? "font-bold text-emerald-800" : "text-slate-400"}">
+                      ${owner ? `✅ ${esc(owner.name)}` : `${t.blocks[7]} · ${t.blocks[8]}`}
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // PAGE 3: FINAL SUMMARY + PRIVATE PERSONAL RECEIPT + SWAP TAG
+    // -------------------------------------------------------------------------
+    function renderDonePhase(isPlayerJoined) {
+      const results = getResults();
+      const swapFlags = roomState?.swapFlags || {};
+      const byTrack = {};
+      results.forEach(r => { byTrack[r.trackId] = r; });
+
+      // Anonymous aggregate cohort happiness stat
+      const top1Count = results.filter(r => r.rankIndex === 1).length;
+      const top3Count = results.filter(r => r.rankIndex >= 1 && r.rankIndex <= 3).length;
+
+      // Personal Receipt (strictly visible ONLY to myId)
+      let receiptHtml = "";
+      if (isPlayerJoined) {
+        const myResult = results.find(r => r.uid === myId);
+        const myPref = getRankings()[myId] || [];
+        const mySwap = !!swapFlags[myId];
+
+        if (myResult && myPref.length > 0) {
+          receiptHtml = `
+            <div class="bg-white rounded-2xl border-2 border-indigo-200 p-4 shadow-sm space-y-3">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h3 class="font-bold text-base text-indigo-950">🧾 ใบเสร็จความโปร่งใส (เห็นเฉพาะเครื่องคุณ)</h3>
+                  <p class="text-xs text-slate-500">คุณสุ่มได้ <b>คิวที่ ${myResult.queuePos}</b> → ได้ <b>Track ${myResult.trackId}</b> (อันดับ #${myResult.rankIndex} ในโพยของคุณ)</p>
                 </div>
-
-                ${iAmIn ? `
-                  <div class="pt-1">
-                    ${myMove
-                      ? `<div class="text-sm font-semibold text-indigo-700 bg-indigo-50 rounded-xl p-3 text-center">คุณออก <b>${MOVE_EMOJI[myMove]}</b> แล้ว — รอเพื่อนอีก ${contenders.length - Object.keys(moves).length} คน...</div>`
-                      : `<p class="text-xs font-bold text-slate-700 mb-2">เลือกอาวุธของคุณ:</p>
-                         <div class="grid grid-cols-3 gap-2">
-                           <button onclick="submitRPS(${b.trackId}, 'rock')" class="py-3 bg-slate-100 hover:bg-indigo-100 border border-slate-300 rounded-xl font-bold text-base">✊ ค้อน</button>
-                           <button onclick="submitRPS(${b.trackId}, 'scissors')" class="py-3 bg-slate-100 hover:bg-indigo-100 border border-slate-300 rounded-xl font-bold text-base">✌️ กรรไกร</button>
-                           <button onclick="submitRPS(${b.trackId}, 'paper')" class="py-3 bg-slate-100 hover:bg-indigo-100 border border-slate-300 rounded-xl font-bold text-base">✋ กระดาษ</button>
-                         </div>`
-                    }
-                  </div>` : `<p class="text-xs text-slate-400">กำลังดูเพื่อนเป่ายิ้งฉุบ...</p>`}
-
-                ${isAdmin ? `
-                  <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-                    <span class="text-[11px] text-slate-500">Admin (กรณีเป่าสดหน้าห้อง):</span>
-                    ${contenders.map(uid => `
-                      <button onclick="adminManualBattleWin(${b.trackId}, '${uid}')" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-white px-2.5 py-1 rounded">
-                        ให้ ${esc(players[uid]?.name)} ชนะ
-                      </button>
-                    `).join("")}
-                  </div>` : ""}
-              </div>`;
-          }).join("");
-
-      return `
-        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-4">
-          <h2 class="font-bold text-lg">🔥 ผลรอบที่ ${roomState.round}</h2>
-          <div>
-            <h3 class="text-xs font-bold uppercase text-slate-500 mb-2">✅ ได้ Track ทันที (ไม่ซ้ำใคร)</h3>
-            ${soloHtml}
-          </div>
-          <div>
-            <h3 class="text-xs font-bold uppercase text-slate-500 mb-2">⚔️ ชนกัน — เป่ายิ้งฉุบตัดสิน</h3>
-            <div class="space-y-3">${battleHtml}</div>
-          </div>
-        </div>
-        ${renderCurrentScoreboard()}
-      `;
-    }
-
-    function renderQueue() {
-      const players = getPlayers();
-      const order = (roomState.queueOrder || []).filter(uid => !getPlayerTrack(uid));
-      const currentUid = order[0];
-      const isMyTurn = currentUid === myId;
-      const remTracks = getRemainingTracks();
-
-      return `
-        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-4">
-          <h2 class="font-bold text-lg">🎲 โหมด B: สุ่มคิวเรียงเลือก Track ที่เหลือ</h2>
-          <div class="flex flex-wrap gap-1.5">
-            ${order.map((uid, idx) => `
-              <span class="text-xs px-3 py-1 rounded-full ${idx === 0 ? "bg-indigo-600 text-white font-bold" : "bg-slate-100 text-slate-600"}">
-                คิว ${idx + 1}: ${esc(players[uid]?.name)}
-              </span>
-            `).join("")}
-          </div>
-
-          ${isMyTurn ? `
-            <div class="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-sm font-bold text-indigo-900">
-              ⚡ ถึงคิวคุณแล้ว! แตะเลือก Track ที่ต้องการได้เลย:
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              ${remTracks.map(t => `
-                <button onclick="pickQueueTrack(${t.id})" class="text-left p-3 rounded-xl border-2 border-indigo-300 hover:bg-indigo-50 bg-white">
-                  <div class="font-bold text-base">เลือก Track ${t.id} →</div>
-                  ${miniTrackStrip(t)}
+                <button onclick="toggleWantSwap()"
+                  class="text-xs font-bold px-3 py-2 rounded-xl border transition ${mySwap ? "bg-amber-400 border-amber-500 text-slate-900" : "bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700"}">
+                  ${mySwap ? "🔄 ติดป้าย 'สนใจคุยแลก' อยู่ (กดเพื่อเอาออก)" : "🔄 กดติดป้าย 'สนใจคุยแลก Track'"}
                 </button>
-              `).join("")}
-            </div>` : `
-            <div class="p-4 bg-slate-50 rounded-xl text-center text-sm text-slate-600">
-              ⏳ กำลังรอ <b>${esc(players[currentUid]?.name || "...")}</b> เลือก Track...
-            </div>`}
-        </div>
-        ${renderCurrentScoreboard()}
-      `;
-    }
+              </div>
+              <div class="space-y-1.5 text-xs">
+                ${myPref.map((tid, i) => {
+                  const prefRank = i + 1;
+                  const winner = byTrack[tid];
+                  if (tid === myResult.trackId) {
+                    return `
+                      <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-950 font-bold">
+                        <span>#${prefRank} ในใจ: Track ${tid}</span>
+                        <span>✅ คุณได้ Track นี้!</span>
+                      </div>`;
+                  } else if (prefRank < myResult.rankIndex && winner) {
+                    return `
+                      <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800">
+                        <span>#${prefRank} ในใจ: Track ${tid}</span>
+                        <span>❌ คิวที่ ${winner.queuePos} (${esc(winner.name)}) หยิบไปก่อนแล้ว</span>
+                      </div>`;
+                  } else {
+                    return `
+                      <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-50 text-slate-400">
+                        <span>#${prefRank} ในใจ: Track ${tid}</span>
+                        <span>${winner ? `คิว ${winner.queuePos} (${esc(winner.name)})` : "ว่าง"}</span>
+                      </div>`;
+                  }
+                }).join("")}
+              </div>
+            </div>`;
+        }
+      }
 
-    function renderDone() {
       return `
+        <!-- Header & Copy Card -->
         <div class="bg-white rounded-2xl border-2 border-emerald-400 p-5 shadow-sm space-y-4">
-          <div class="flex items-center justify-between flex-wrap gap-2">
+          <div class="flex items-center justify-between flex-wrap gap-3">
             <div>
-              <h2 class="font-bold text-xl text-emerald-900">🏆 สรุปผลเลือก R4 Rotation 2570</h2>
-              <p class="text-xs text-slate-500">เสร็จสมบูรณ์! (สามารถตกลงแลก Track กันทีหลังได้อิสระ)</p>
+              <h2 class="font-bold text-xl text-emerald-950">🏆 สรุปผล R4 Rotation 2570</h2>
+              <p class="text-xs text-slate-500 mt-0.5">
+                🔒 Roll #${roomState.rollCount || 1} • ล็อกโพยเมื่อ ${formatTime(roomState.lockedAt)} • เปิดแลก Track กันอิสระได้หลังจบ
+              </p>
             </div>
-            <button onclick="copySummaryToLine()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-4 py-2 rounded-xl shadow">
+            <button onclick="copySummaryToLine()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-4 py-2.5 rounded-xl shadow">
               📋 Copy ส่งเข้า LINE
             </button>
           </div>
-          ${renderCurrentScoreboard(true)}
-        </div>`;
-    }
 
-    function renderCurrentScoreboard(plain = false) {
-      const players = getPlayers();
-      const assigned = getAssigned();
-      const rows = TRACKS.map(t => {
-        const uid = assigned["t" + t.id];
-        const owner = uid ? players[uid]?.name : null;
-        return `
-          <tr class="${owner ? "bg-emerald-50/40" : ""}">
-            <td class="border-b py-2 px-2 font-bold whitespace-nowrap">Track ${t.id}</td>
-            <td class="border-b py-2 px-2 font-semibold ${owner ? "text-emerald-800" : "text-slate-400"}">
-              ${owner ? esc(owner) : "— ว่าง —"}
-            </td>
-            <td class="border-b py-2 px-2 text-[11px] text-slate-500 hidden sm:table-cell">
-              ${t.blocks.slice(0, 9).join(" · ")}
-            </td>
-          </tr>`;
-      }).join("");
+          <!-- Anonymous Aggregate Happiness -->
+          <div class="grid grid-cols-2 gap-2.5 text-center">
+            <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+              <div class="text-2xl font-extrabold text-emerald-700">${top3Count}/${results.length} คน</div>
+              <div class="text-xs text-emerald-800">ได้ Track ใน Top 3 ของตัวเอง</div>
+            </div>
+            <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-3">
+              <div class="text-2xl font-extrabold text-indigo-700">${top1Count}/${results.length} คน</div>
+              <div class="text-xs text-indigo-800">ได้อันดับ #1 ในใจเป๊ะๆ</div>
+            </div>
+          </div>
 
-      const table = `
-        <div class="overflow-x-auto">
-          <table class="w-full text-sm text-left">
-            <thead class="text-xs text-slate-500 bg-slate-50">
-              <tr><th class="py-2 px-2">Track</th><th class="py-2 px-2">Resident</th><th class="py-2 px-2 hidden sm:table-cell">R1 → R9</th></tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>`;
+          <!-- Official Scoreboard (Track 1 -> 10) -->
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="text-xs text-slate-500 bg-slate-50">
+                <tr>
+                  <th class="py-2 px-2">Track</th>
+                  <th class="py-2 px-2">Resident</th>
+                  <th class="py-2 px-2 text-center">คิวที่</th>
+                  <th class="py-2 px-2 hidden sm:table-cell">R1 → R9</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${TRACKS.map(t => {
+                  const r = byTrack[t.id];
+                  const wantsSwap = r && !!swapFlags[r.uid];
+                  return `
+                    <tr class="${r ? (r.uid === myId ? "bg-indigo-50/70" : "bg-emerald-50/30") : ""}">
+                      <td class="border-b py-2.5 px-2 font-bold whitespace-nowrap">Track ${t.id}</td>
+                      <td class="border-b py-2.5 px-2 font-semibold ${r ? "text-slate-900" : "text-slate-400"}">
+                        ${r ? esc(r.name) : "— ว่าง —"}
+                        ${wantsSwap ? `<span class="ml-1 inline-block text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded-full font-bold">🔄 สนใจแลก</span>` : ""}
+                      </td>
+                      <td class="border-b py-2.5 px-2 text-center text-xs text-slate-500">
+                        ${r ? `#${r.queuePos}` : "-"}
+                      </td>
+                      <td class="border-b py-2.5 px-2 text-[11px] text-slate-500 hidden sm:table-cell">
+                        ${t.blocks.slice(0, 9).join(" · ")}
+                      </td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
 
-      if (plain) return table;
-      return `<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-        <h3 class="font-bold text-sm text-slate-700 mb-2">📊 ตารางสถานะล่าสุด (10 Tracks)</h3>
-        ${table}
-      </div>`;
+        <!-- Private Personal Receipt -->
+        ${receiptHtml}
+      `;
     }
 
     function copySummaryToLine() {
-      const players = getPlayers();
-      const assigned = getAssigned();
-      const lines = ["🦴 สรุปผลเลือก R4 Rotation ปีการศึกษา 2570"];
+      const results = getResults();
+      const byTrack = {};
+      results.forEach(r => { byTrack[r.trackId] = r; });
+
+      const lines = [
+        `🦴 สรุปผลเลือก R4 Rotation ปีการศึกษา 2570`,
+        `(Roll #${roomState.rollCount || 1} • ล็อกโพยเวลา ${formatTime(roomState.lockedAt)})`
+      ];
       TRACKS.forEach(t => {
-        const uid = assigned["t" + t.id];
-        const name = uid ? (players[uid]?.name || "?") : "(ว่าง)";
-        lines.push(`Track ${t.id}: ${name}`);
+        const r = byTrack[t.id];
+        lines.push(`Track ${t.id}: ${r ? `${r.name} (คิว ${r.queuePos})` : "(ว่าง)"}`);
       });
       navigator.clipboard.writeText(lines.join("\n")).then(() => {
         alert("ก๊อปปี้ผลสรุปแล้ว! เอาไปวางในกลุ่ม LINE ได้เลยครับ");
