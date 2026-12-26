@@ -38,8 +38,8 @@
   <!-- Config Warning -->
   <div id="configWarning" class="hidden max-w-3xl mx-auto mt-4 px-4">
     <div class="bg-red-50 border border-red-300 text-red-800 rounded-xl p-4 text-sm">
-      <p class="font-bold">⚠️ ยังไม่ได้ใส่ Firebase Config</p>
-      <p class="mt-1">เปิดไฟล์ <code>index.html</code> แล้วนำค่า <code>firebaseConfig</code> (ที่มี <code>databaseURL</code>) จาก Firebase Console มาวางแทนที่ในส่วน CONFIG ก่อนใช้งานครับ</p>
+      <p class="font-bold">⚠️ เชื่อมต่อ Firebase ไม่สำเร็จ</p>
+      <p id="configWarningMsg" class="mt-1">กรุณาตรวจสอบ Firebase Config หรือ Realtime Database Rules ครับ</p>
     </div>
   </div>
 
@@ -112,19 +112,19 @@
 
   <script>
     // =========================================================================
-    // 1. CONFIG — นำ firebaseConfig จาก Firebase Console มาวางตรงนี้
+    // 1. FIREBASE CONFIG (READY TO UPLOAD)
     // =========================================================================
     const firebaseConfig = {
-      apiKey: "PASTE_YOUR_API_KEY",
-      authDomain: "PASTE_YOUR_AUTH_DOMAIN",
-      databaseURL: "PASTE_YOUR_DATABASE_URL",
-      projectId: "PASTE_YOUR_PROJECT_ID",
-      storageBucket: "PASTE_YOUR_STORAGE_BUCKET",
-      messagingSenderId: "PASTE_YOUR_SENDER_ID",
-      appId: "PASTE_YOUR_APP_ID"
+      apiKey: "AIzaSyC1aUIn09w2bITb0V3MYop2RxlTymLGIec",
+      authDomain: "rama-r4-draft.firebaseapp.com",
+      databaseURL: "https://rama-r4-draft-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "rama-r4-draft",
+      storageBucket: "rama-r4-draft.firebasestorage.app",
+      messagingSenderId: "818306144899",
+      appId: "1:818306144899:web:51a71760f5c99a5ba1d9b6"
     };
 
-    const ROOM_ID = "rama-r4-2570"; // ชื่อห้อง (เปลี่ยนได้ถ้าอยากแยกห้องเทสต์)
+    const ROOM_ID = "rama-r4-2570"; // ชื่อห้อง
     const ADMIN_PIN = "2570";       // รหัส Admin (แก้ได้ตามต้องการ)
 
     // =========================================================================
@@ -164,12 +164,6 @@
     function initApp() {
       renderScheduleModalTable();
 
-      if (!firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith("PASTE_")) {
-        document.getElementById("configWarning").classList.remove("hidden");
-        document.getElementById("headerSubtitle").textContent = "รอตั้งค่า Firebase Config";
-        return;
-      }
-
       try {
         firebase.initializeApp(firebaseConfig);
         db = firebase.database();
@@ -186,9 +180,14 @@
           syncLocalDrafts();
           render();
           checkAutoResolveBattles();
+        }, (err) => {
+          document.getElementById("configWarning").classList.remove("hidden");
+          document.getElementById("configWarningMsg").textContent = "Database error: " + err.message;
+          document.getElementById("headerSubtitle").textContent = "เชื่อมต่อไม่ได้";
         });
       } catch (err) {
-        alert("เชื่อมต่อ Firebase ไม่สำเร็จ: " + err.message);
+        document.getElementById("configWarning").classList.remove("hidden");
+        document.getElementById("configWarningMsg").textContent = err.message;
       }
     }
 
@@ -253,6 +252,13 @@
 
     function syncLocalDrafts() {
       if (!myId || !roomState) return;
+      if (roomState.phase === "LOBBY") {
+        draftPoll = [];
+        draftPollRound = null;
+        draftCommit = null;
+        draftCommitRound = null;
+        return;
+      }
       const r = roomState.round || 1;
       const rData = getCurrentRoundData();
       if (draftPollRound !== r) {
@@ -533,6 +539,13 @@
         roomRef.update(updates);
         return;
       }
+      if (unassigned.length === 1 && remTracks.length > 1) {
+        roomRef.update({
+          queueOrder: [unassigned[0].id],
+          phase: "QUEUE"
+        });
+        return;
+      }
       roomRef.update({
         round: (roomState.round || 1) + 1,
         phase: "POLL"
@@ -546,7 +559,6 @@
         return;
       }
       if (!confirm(`สุ่มคิวเรียงเลือก (โหมด B) สำหรับคนที่เหลือ ${unassigned.length} คน?`)) return;
-      // Fisher-Yates shuffle
       for (let i = unassigned.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [unassigned[i], unassigned[j]] = [unassigned[j], unassigned[i]];
@@ -586,7 +598,6 @@
       document.getElementById("adminBtn").textContent = isAdmin ? "🔑 Admin (ON)" : "🔑 Admin";
       document.getElementById("joinCountHint").textContent = `มีเพื่อนอยู่ในห้องแล้ว ${playerCount} คน`;
 
-      // Check if myId still exists in players
       if (!myId || !players[myId]) {
         document.getElementById("joinView").classList.remove("hidden");
         document.getElementById("appView").classList.add("hidden");
@@ -599,7 +610,6 @@
       const me = players[myId];
       const myTrack = getPlayerTrack(myId);
 
-      // User bar
       document.getElementById("userBar").innerHTML = `
         <div class="flex items-center gap-2 flex-wrap">
           <span class="font-bold text-slate-900">👤 ${esc(me.name)}</span>
@@ -791,7 +801,6 @@
       const myCommitted = rData.commits?.[myId];
       const strict = roomState.strictTop3 !== false;
 
-      // Count overlap per track from Phase 1 polls
       const countFirst = {};
       const countAny = {};
       Object.values(polls).forEach(arr => {
@@ -815,7 +824,6 @@
           </div>`;
       }
 
-      // Choices allowed to lock
       const allowedTracks = (strict && myPoll.length > 0)
         ? myPoll.map(id => TRACKS.find(t => t.id === id)).filter(Boolean)
         : remTracks;
