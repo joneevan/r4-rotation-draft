@@ -125,7 +125,7 @@
     };
 
     const ROOM_ID = "rama-r4-2570"; // ชื่อห้อง
-    const ADMIN_PIN = "2580";       // รหัส Admin (แก้ได้ตามต้องการ)
+    const ADMIN_PIN = "2570";       // รหัส Admin (แก้ได้ตามต้องการ)
 
     // =========================================================================
     // 2. OFFICIAL R4 2570 ROTATION SCHEDULE DATA
@@ -431,7 +431,7 @@
         render();
         return;
       }
-      const pin = prompt("ใส่รหัส Admin (ค่าเริ่มต้น: 2570):");
+      const pin = prompt("ใส่รหัส Admin:");
       if (pin === ADMIN_PIN) {
         isAdmin = true;
         sessionStorage.setItem("r4_draft_admin", "1");
@@ -718,7 +718,7 @@
           <div class="mt-5 p-3.5 bg-slate-50 rounded-xl text-xs text-slate-600 space-y-1">
             <p class="font-bold text-slate-800">กติกาการเลือก:</p>
             <p>1. <b>ส่ง Top 3 ลับ:</b> เลือก Track ที่อยากได้ 3 อันดับแบบไม่มีใครเห็น</p>
-            <p>2. <b>เปิดยอดซ้ำ & วัดใจล็อก 1 Track:</b> เห็นว่า Top 3 ของเรามีคนเล็งซ้ำกี่คน แล้วกดล็อก 1 Track ที่จะลงสู้จริง</p>
+            <p>2. <b>เปิดยอดซ้ำ & วัดใจล็อก 1 Track:</b> เห็นว่ามีเพื่อนคนอื่นเล็งซ้ำกี่คน (ไม่นับตัวเรา) แล้วกดล็อก 1 Track ที่จะลงสู้จริง</p>
             <p>3. <b>เฉลย & เป่ายิ้งฉุบ:</b> ไม่ซ้ำได้ทันที! ถ้าซ้ำเป่ายิ้งฉุบตัดสิน คนแพ้ไปลุยต่อรอบถัดไป</p>
           </div>
         </div>`;
@@ -801,12 +801,17 @@
       const myCommitted = rData.commits?.[myId];
       const strict = roomState.strictTop3 !== false;
 
-      const countFirst = {};
-      const countAny = {};
-      Object.values(polls).forEach(arr => {
-        if (!Array.isArray(arr)) return;
-        if (arr[0]) countFirst[arr[0]] = (countFirst[arr[0]] || 0) + 1;
-        arr.forEach(tid => { countAny[tid] = (countAny[tid] || 0) + 1; });
+      // Count overlap from OTHER players only (excluding myId)
+      const otherFirst = {};
+      const otherBackup = {};
+      Object.entries(polls).forEach(([uid, arr]) => {
+        if (uid === myId || !Array.isArray(arr)) return;
+        if (arr[0]) otherFirst[arr[0]] = (otherFirst[arr[0]] || 0) + 1;
+        arr.slice(1).forEach(tid => {
+          if (tid && tid !== arr[0]) {
+            otherBackup[tid] = (otherBackup[tid] || 0) + 1;
+          }
+        });
       });
 
       const statusChips = active.map(p => {
@@ -832,7 +837,7 @@
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
           <h2 class="font-bold text-base sm:text-lg mb-1">👀 รอบที่ ${roomState.round} — Phase 2: ดูยอดซ้ำ & วัดใจล็อก 1 Track</h2>
           <p class="text-xs text-slate-500 mb-3">
-            ตัวเลขด้านล่างคือยอดจากโพลลับ Phase 1 (รวมตัวคุณแล้ว) — ตัดสินใจว่าจะ <b>สู้ตัวฮิต</b> หรือ <b>หนีไปตัวโล่ง</b> แล้วกดล็อก 1 Track!
+            ตัวเลขด้านล่างคือยอดของ <b>เพื่อนคนอื่น (ไม่นับตัวคุณ)</b> จากโพลลับ Phase 1 — ถ้าทั้งสองช่องเป็น <b>0 คน</b> แปลว่าไม่มีเพื่อนคนอื่นเล็ง Track นี้ไว้เลย!
           </p>
           <div class="flex flex-wrap gap-1.5 mb-4">${statusChips}</div>
 
@@ -844,10 +849,10 @@
           <div class="space-y-3">
             ${allowedTracks.map((t) => {
               const rankIdx = myPoll.indexOf(t.id);
-              const c1 = countFirst[t.id] || 0;
-              const cAll = countAny[t.id] || 0;
+              const o1 = otherFirst[t.id] || 0;
+              const oBackup = otherBackup[t.id] || 0;
               const isSelected = draftCommit === t.id;
-              const isSoloFirst = (c1 === 1 && rankIdx === 0) || c1 === 0;
+              const isCompletelyClear = (o1 === 0 && oBackup === 0);
 
               return `
                 <button onclick="selectCommitTrack(${t.id})"
@@ -856,13 +861,14 @@
                     <div class="flex items-center gap-2">
                       ${rankIdx >= 0 ? `<span class="bg-slate-800 text-white text-xs font-bold px-2 py-0.5 rounded">#${rankIdx + 1} ของคุณ</span>` : ""}
                       <span class="font-bold text-base">Track ${t.id}</span>
+                      ${isCompletelyClear ? `<span class="text-[11px] bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-full">✨ โล่ง!</span>` : ""}
                     </div>
-                    <div class="flex items-center gap-1.5 text-xs">
-                      <span class="px-2 py-0.5 rounded-full font-bold ${isSoloFirst ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}">
-                        ลง #1: ${c1} คน
+                    <div class="flex items-center flex-wrap gap-1.5 text-xs">
+                      <span class="px-2 py-0.5 rounded-full font-bold ${o1 === 0 ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}">
+                        เพื่อนลง #1: ${o1} คน
                       </span>
-                      <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">
-                        ติด Top 3: ${cAll} คน
+                      <span class="px-2 py-0.5 rounded-full font-medium ${oBackup === 0 ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-100 text-amber-800"}">
+                        เพื่อนเล็งสำรอง (#2-#3): ${oBackup} คน
                       </span>
                     </div>
                   </div>
